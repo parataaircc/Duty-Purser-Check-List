@@ -372,7 +372,7 @@
   let state = {
     tab:"form", header:freshHeader(), answers:{}, overall:"", consent:false, comments:"", toast:null,
     history:[], drafts:[], currentDraftId:null, submitting:false,
-    fieldErrors:new Set(), itemErrors:new Set(), lcError:false, consentError:false,
+    fieldErrors:new Set(), itemErrors:new Set(), lcError:false, consentError:false, editingId:null,
     datePickerOpen:false, calendarMonth:new Date(),
   };
   let draftSaveTimer = null;
@@ -407,10 +407,10 @@
   }
   function resetForm(){
     state.header = freshHeader(); state.answers = {}; state.overall = ""; state.consent = false; state.comments = "";
-    state.currentDraftId = null; state.fieldErrors.clear(); state.itemErrors.clear(); state.lcError = false; state.consentError = false;
+    state.currentDraftId = null; state.fieldErrors.clear(); state.itemErrors.clear(); state.lcError = false; state.consentError = false; state.editingId = null;
   }
   function upsertCurrentDraft(){
-    if(!hasFormContent()) return;
+    if(!hasFormContent() || state.editingId) return;
     if(!state.currentDraftId) state.currentDraftId = genId();
     const snap = { id:state.currentDraftId, header:state.header, answers:state.answers, overall:state.overall, consent:state.consent, comments:state.comments, savedAt:Date.now() };
     const idx = state.drafts.findIndex(d=>d.id===state.currentDraftId);
@@ -502,7 +502,8 @@
     const answers = {};
     ITEMS.forEach(i=>{ answers[i.code] = VAL_LABEL[state.answers[i.key]]; });
     const payload = {
-      ts: Date.now(), submittedAt: fmtDate(new Date()),
+      id: state.editingId || genId(), action: state.editingId ? "update" : "submit",
+      ts: Date.now(), submittedAt: fmtDate(new Date()) + (state.editingId ? " (수정)" : ""),
       date: h.date, flightNo: h.flightNo, sector: h.sector.trim(),
       traineeName: h.traineeName.trim(), traineeEmp: h.traineeEmp.trim(),
       evaluatorName: h.evaluatorName.trim(), evaluatorEmp: h.evaluatorEmp.trim(),
@@ -511,7 +512,7 @@
     state.submitting = true; render();
     function finalize(synced){
       payload.synced = synced;
-      state.history.unshift(payload);
+      state.history = state.history.filter(x=>x.id!==payload.id); state.history.unshift(payload);
       pruneOldHistory(); sortHistory(); saveHistory();
       if(state.currentDraftId){
         state.drafts = state.drafts.filter(d=>d.id!==state.currentDraftId); saveDrafts();
@@ -521,6 +522,29 @@
       showToast(synced ? "제출 완료" : "오프라인 상태예요 · 이 기기에 저장됨, 온라인 되면 재전송 버튼을 눌러주세요");
     }
     postPayload(payload).then(()=>finalize(true)).catch(()=>finalize(false));
+  }
+  function loadFromHistory(id){
+    const h = state.history.find(x=>x.id===id); if(!h) return;
+    state.header = { ...BLANK_HEADER, date:h.date||todayStr(), flightNo:h.flightNo||"", sector:h.sector||"",
+      traineeName:h.traineeName||"", traineeEmp:h.traineeEmp||"", evaluatorName:h.evaluatorName||"", evaluatorEmp:h.evaluatorEmp||"" };
+    state.answers = {};
+    ITEMS.forEach(i=>{ const a = (h.answers||{})[i.code]; if(a) state.answers[i.key] = (a==="N/A" ? "NA" : a); });
+    state.overall = h.overall || ""; state.consent = true; state.comments = h.comments || "";
+    state.currentDraftId = null; state.editingId = id;
+    state.fieldErrors.clear(); state.itemErrors.clear(); state.lcError = false; state.consentError = false;
+    state.tab = "form"; render();
+  }
+  function deleteSubmitted(id){
+    const h = state.history.find(x=>x.id===id); if(!h) return;
+    if(!confirm("이 제출 내역을 삭제할까요?\n구글 시트의 평가 기록도 함께 삭제돼요.")) return;
+    fetch(WEBHOOK_URL, { method:"POST", mode:"no-cors", headers:{"Content-Type":"text/plain;charset=utf-8"},
+      body: JSON.stringify({ action:"delete", id:id }) })
+      .then(()=>{
+        state.history = state.history.filter(x=>x.id!==id); saveHistory();
+        if(state.editingId === id) resetForm();
+        showToast("삭제 완료");
+      })
+      .catch(()=>showToast("오프라인 상태라 삭제할 수 없어요. 온라인에서 다시 시도해주세요"));
   }
   function retrySubmission(ts){
     const p = state.history.find(h=>h.ts===ts); if(!p) return;
@@ -578,7 +602,9 @@
 
   function renderForm(){
     let html = "";
-    if(state.currentDraftId){
+    if(state.editingId){
+      html += `<div class="section"><div class="draft-banner"><div class="draft-text"><b>제출한 평가를 수정 중이에요</b><br/>"수정 완료"를 누르면 구글 시트의 기존 기록이 새 내용으로 바뀌어요</div></div></div>`;
+    } else if(state.currentDraftId){
       html += `<div class="section"><div class="draft-banner"><div class="draft-text"><b>임시저장함에 있는 평가를 수정 중이에요</b><br/>제출하면 임시저장함에서 자동으로 사라져요</div></div></div>`;
     }
     html += `<div class="section"><div class="card"><h2>평가 정보</h2>
@@ -612,7 +638,7 @@
       <div class="history-item"><div class="row1"><span>${escapeHtml(h.traineeName||"피평가자 없음")} · ${escapeHtml(h.overall||"")}</span>
       <span class="badge ${h.synced?'synced':'pending'}">${h.synced?'제출 완료':'전송 대기중'}</span></div>
       <div class="row2">${escapeHtml(h.submittedAt||"")} · ${escapeHtml(h.evaluatorName||"평가자 미입력")} · ${escapeHtml(h.flightNo||"")} · ${escapeHtml(h.sector||"")}</div>
-      ${!h.synced?`<button class="retry-btn" data-ts="${h.ts}" style="margin-top:8px; width:100%;">↻ 다시 전송</button>`:""}</div>`).join("") + `</div>`;
+      ${!h.synced?`<button class="retry-btn" data-ts="${h.ts}" style="margin-top:8px; width:100%;">↻ 다시 전송</button>`:""}${h.id?`<div style="display:flex; gap:6px; margin-top:8px;"><button class="copy-row-btn" data-edit="${h.id}">수정</button><button class="retry-btn" data-delhist="${h.id}" style="margin-top:0; color:var(--bad);">삭제</button></div>`:""}</div>`).join("") + `</div>`;
   }
   function renderDrafts(){
     if(!state.drafts.length) return `<div class="section"><div class="empty">임시저장된 평가가 없어요.<br/>평가 작성 중 "임시저장" 버튼을 누르면 여기 쌓여요.<br/>(입력 중인 내용은 자동으로도 저장돼요)</div></div>`;
@@ -637,8 +663,8 @@
         <button class="tab ${state.tab==='drafts'?'active':''}" data-tab="drafts">임시저장 (${state.drafts.length})</button>
         <button class="tab ${state.tab==='history'?'active':''}" data-tab="history">제출 내역 (${state.history.length})</button></div>
       ${state.tab==='form' ? renderForm() : (state.tab==='drafts' ? renderDrafts() : renderHistory())}
-      ${state.tab==='form' ? `<div class="bottombar"><button class="draft-save-btn" id="draft-save-btn">임시저장</button>
-        <button class="submit-btn" id="submit-btn" ${state.submitting?'disabled':''}>${state.submitting?"전송 중...":(done<total?`제출 (${total-done}개 남음)`:"제출하기")}</button></div>` : ``}
+      ${state.tab==='form' ? `<div class="bottombar">${state.editingId ? `<button class="draft-save-btn" id="cancel-edit-btn">수정 취소</button>` : `<button class="draft-save-btn" id="draft-save-btn">임시저장</button>`}
+        <button class="submit-btn" id="submit-btn" ${state.submitting?'disabled':''}>${state.submitting?"전송 중...":(done<total?`제출 (${total-done}개 남음)`:(state.editingId?"수정 완료":"제출하기"))}</button></div>` : ``}
       ${state.toast ? `<div class="toast">${escapeHtml(state.toast)}</div>` : ``}`;
 
     root.querySelectorAll(".yn-btn").forEach(b=>b.addEventListener("click",()=>setAnswer(b.dataset.item,b.dataset.v)));
@@ -683,6 +709,10 @@
     if(cm) cm.addEventListener("input",()=>{ state.comments = cm.value; scheduleDraftSave(); });
     const sb = document.getElementById("submit-btn"); if(sb) sb.addEventListener("click", submitForm);
     const dsb = document.getElementById("draft-save-btn"); if(dsb) dsb.addEventListener("click", manualSaveDraft);
+    const ceb = document.getElementById("cancel-edit-btn");
+    if(ceb) ceb.addEventListener("click",()=>{ resetForm(); state.tab = "history"; render(); });
+    root.querySelectorAll("[data-edit]").forEach(b=>b.addEventListener("click",()=>loadFromHistory(b.dataset.edit)));
+    root.querySelectorAll("[data-delhist]").forEach(b=>b.addEventListener("click",()=>deleteSubmitted(b.dataset.delhist)));
     root.querySelectorAll("[data-load]").forEach(b=>b.addEventListener("click",()=>loadDraft(b.dataset.load)));
     root.querySelectorAll("[data-del]").forEach(b=>b.addEventListener("click",()=>deleteDraft(b.dataset.del)));
     root.querySelectorAll("[data-ts]").forEach(b=>b.addEventListener("click",()=>retrySubmission(parseFloat(b.dataset.ts))));
