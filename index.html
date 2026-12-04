@@ -228,13 +228,13 @@
   .sub-note{ font-size:11.5px; color:var(--muted); margin:-2px 4px 8px; line-height:1.4; }
   .lc-btn[data-v="PASS"].on{ background:#2E9E5B; border-color:#2E9E5B; color:#fff; }
   .lc-btn[data-v="FAIL"].on{ background:#C0392B; border-color:#C0392B; color:#fff; }
+  .consent-line{ display:flex; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; margin-bottom:10px; border:1px solid var(--line); border-radius:10px; background:var(--paper); }
+  .consent-label{ font-size:13px; font-weight:700; color:var(--ink,#222); }
+  .consent-btns{ display:flex; gap:6px; }
+  .cs-btn{ min-width:46px; padding:5px 10px; border-radius:8px; border:1px solid var(--line); background:#fff; font-size:12px; font-weight:800; color:var(--muted); cursor:pointer; font-family:inherit; }
+  .cs-btn.on{ background:var(--navy); border-color:var(--navy); color:#fff; }
+  .consent-line.lc-error{ outline:2px solid var(--bad); outline-offset:2px; }
   .lc-row.lc-error{ outline:2px solid var(--bad); outline-offset:3px; border-radius:10px; }
-  .consent-btn{ display:flex; align-items:center; gap:10px; width:100%; text-align:left; padding:12px; margin-bottom:10px; border-radius:10px; border:1px solid var(--line); background:var(--paper); font-size:14px; font-weight:800; color:var(--ink); cursor:pointer; font-family:inherit; }
-  .consent-btn .box{ flex-shrink:0; width:22px; height:22px; border-radius:6px; border:2px solid #9AA7B4; background:#fff; display:flex; align-items:center; justify-content:center; color:#fff; font-size:15px; line-height:1; }
-  .consent-btn.on{ border-color:#2E9E5B; background:#F1FAF5; }
-  .consent-btn.on .box{ background:#2E9E5B; border-color:#2E9E5B; }
-  .consent-btn.consent-error{ border-color:var(--bad); background:#FFF4F3; }
-  .consent-btn.consent-error .box{ border-color:var(--bad); }
   .card.card-error{ border-color: var(--bad); background:#FFF4F3; }
 </style>
 </head>
@@ -351,12 +351,12 @@
   });
 
   // ▼▼▼ 여기에 본인의 Apps Script 웹 앱 URL을 붙여넣으세요 ▼▼▼
-  const WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbyMmWFqcjG_pe_wZSpWN5Yf3C5_Fo6J0v_mK2QE-0J-6k1qrzXaUCtlqeZM7DA4CxC0/exec";
+  const WEBHOOK_URL = "https://script.google.com/macros/s/AKfycbyIl3WlF4OEMBpzhtbSY_zvs2es2shGId_SBxEZ0zXqGp6kOEXFb4zM7JvA8ocIvwnaPA/exec";
   // ▲▲▲ 예: https://script.google.com/macros/s/AKfycb.../exec ▲▲▲
 
   const LS_HISTORY = "dpc_history_v1";
   const LS_DRAFTS = "dpc_drafts_v1";
-  const BLANK_HEADER = { date:"", flightNo:"", sector:"", traineeName:"", traineeEmp:"", evaluatorName:"", evaluatorEmp:"" };
+  const BLANK_HEADER = { date:"", flightNo:"", sector:"", traineeName:"", evaluatorName:"" };
   const PREFIX_FIELDS = { flightNo: "WE" };
   const VAL_LABEL = { Y:"Y", N:"N", NA:"N/A", PASS:"PASS", FAIL:"FAIL" };
   const pad = n => String(n).padStart(2,"0");
@@ -370,7 +370,7 @@
   function genId(){ return Date.now().toString(36) + Math.random().toString(36).slice(2,7); }
 
   let state = {
-    tab:"form", header:freshHeader(), answers:{}, overall:"", consent:false, comments:"", toast:null,
+    tab:"form", header:freshHeader(), answers:{}, overall:"", consent:"", comments:"", toast:null,
     history:[], drafts:[], currentDraftId:null, submitting:false,
     fieldErrors:new Set(), itemErrors:new Set(), lcError:false, consentError:false, editingId:null,
     datePickerOpen:false, calendarMonth:new Date(),
@@ -394,19 +394,52 @@
   }
   function sortHistory(){ state.history.sort((a,b)=>(b.ts||0)-(a.ts||0)); }
   function pruneOldHistory(){
-    const cutoff = Date.now() - 30*24*60*60*1000;
+    const cutoff = Date.now() - 31*24*60*60*1000;
     const before = state.history.length;
     state.history = state.history.filter(h=>(h.ts||0) >= cutoff);
     if(state.history.length !== before) saveHistory();
   }
   function saveHistory(){ try{ localStorage.setItem(LS_HISTORY, JSON.stringify(state.history)); }catch(e){} }
+
+  // ---- 평가자별 제출내역 연동 (구글 시트에서 불러오기) ----
+  const LS_EVAL = LS_HISTORY.replace("history","myeval");
+  function normEval(x){ return String(x||"").replace(/[\d\s()（）\-.]/g,"").toLowerCase(); }   // 이름만 비교 (사번·괄호·공백 무시)
+  function loadMyEval(){ state.myEval = ""; }   // 자동 입력 없음
+  function saveMyEval(v){ state.myEval = v; }
+  async function syncFromSheet(manual){
+    const ev = (state.myEval||"").trim();
+    if(!ev){ state.histFilter = ""; render(); if(manual) showToast("전체 내역을 보여드려요"); return; }
+    if(state.syncing) return;
+    state.syncing = true; if(state.tab==="history") render();
+    try{
+      const res = await fetch(WEBHOOK_URL + "?action=list&trainee=" + encodeURIComponent(ev));
+      const data = await res.json();
+      if(!data || !Array.isArray(data.entries)) throw new Error("bad");
+      const ids = new Set(data.entries.map(e=>e.id));
+      const key = normEval(ev);
+      const now = Date.now();
+      // 시트에 없는 기록(시트에서 지운 것, 시트와 연결 안 된 예전 기록)은 목록에서도 제거. 전송 대기중/방금 제출한 기록은 유지
+      state.history = state.history.filter(h=>!((h.synced || !h.id) && normEval(h.traineeName)===key && !ids.has(h.id) && now-(h.ts||0) > 120000));
+      data.entries.forEach(e=>{
+        const ex = state.history.find(h=>h.id===e.id);
+        const ts = Date.parse((e.date||"") + "T12:00:00") || now;
+        const entry = { ...e, ts: ex ? ex.ts : ts, submittedAt: ex ? ex.submittedAt : (e.date||""), synced:true };
+        if(ex){ Object.assign(ex, entry); } else { state.history.push(entry); }
+      });
+      pruneOldHistory(); sortHistory(); saveHistory();
+      if(manual) showToast(data.entries.length ? "시트에서 " + data.entries.length + "건을 불러왔어요" : "시트에 일치하는 내역이 없어요");
+    }catch(err){
+      if(manual) showToast("시트에서 불러오지 못했어요 (이 기기의 내역만 검색했어요)");
+    }
+    state.syncing = false; state.histFilter = ev; render();
+  }
   function saveDrafts(){ try{ localStorage.setItem(LS_DRAFTS, JSON.stringify(state.drafts)); }catch(e){} }
   function hasFormContent(){
     const h = state.header;
     return Object.keys(h).some(k => k !== "date" && h[k]) || answeredCount() > 0 || !!state.overall || state.consent || !!state.comments;
   }
   function resetForm(){
-    state.header = freshHeader(); state.answers = {}; state.overall = ""; state.consent = false; state.comments = "";
+    state.header = freshHeader(); state.answers = {}; state.overall = ""; state.consent = ""; state.comments = "";
     state.currentDraftId = null; state.fieldErrors.clear(); state.itemErrors.clear(); state.lcError = false; state.consentError = false; state.editingId = null;
   }
   function upsertCurrentDraft(){
@@ -426,8 +459,9 @@
   }
   function loadDraft(id){
     const d = state.drafts.find(x=>x.id===id); if(!d) return;
-    state.header = { ...BLANK_HEADER, ...d.header };
-    state.answers = { ...d.answers }; state.overall = d.overall || ""; state.consent = !!d.consent; state.comments = d.comments || "";
+    const dh = d.header || {};
+    state.header = { ...BLANK_HEADER, ...dh, traineeName:joinNameEmp(dh.traineeName,dh.traineeEmp), evaluatorName:joinNameEmp(dh.evaluatorName,dh.evaluatorEmp) };
+    state.answers = { ...d.answers }; state.overall = d.overall || ""; state.consent = (d.consent === true || d.consent === "Y") ? "Yes" : (d.consent || ""); state.comments = d.comments || "";
     state.currentDraftId = d.id; state.fieldErrors.clear(); state.itemErrors.clear(); state.lcError = false; state.consentError = false;
     state.tab = "form"; render();
   }
@@ -441,8 +475,8 @@
     if(state.answers[key]) state.itemErrors.delete(key);
     scheduleDraftSave(); render();
   }
-  function toggleConsent(){
-    state.consent = !state.consent;
+  function setConsent(v){
+    state.consent = state.consent === v ? "" : v;
     if(state.consent) state.consentError = false;
     scheduleDraftSave(); render();
   }
@@ -465,7 +499,7 @@
   function submitForm(){
     if(state.submitting) return;
     const h = state.header;
-    const required = [["flightNo","FLT NO"],["sector","LEG"],["traineeName","피평가자"],["traineeEmp","피평가자 사번"],["evaluatorName","평가자"],["evaluatorEmp","평가자 사번"]];
+    const required = [["flightNo","FLT NO"],["sector","LEG"],["traineeName","피평가자"],["evaluatorName","평가자"]];
     const missingFields = required.filter(([k])=>!isFieldFilled(k));
     if(missingFields.length){
       state.fieldErrors = new Set(missingFields.map(([k])=>k));
@@ -486,9 +520,9 @@
     state.itemErrors.clear();
     if(!state.consent){
       state.consentError = true;
-      showToast("피평가자 구두 동의 완료를 체크해주세요");
+      showToast("피평가자 동의 여부(Yes / No)를 선택해주세요");
       state.tab = "form"; render();
-      document.getElementById("consent-btn")?.scrollIntoView({behavior:"smooth", block:"center"});
+      document.getElementById("consent-row")?.scrollIntoView({behavior:"smooth", block:"center"});
       return;
     }
     state.consentError = false;
@@ -505,15 +539,16 @@
       id: state.editingId || genId(), action: state.editingId ? "update" : "submit",
       ts: Date.now(), submittedAt: fmtDate(new Date()) + (state.editingId ? " (수정)" : ""),
       date: h.date, flightNo: h.flightNo, sector: h.sector.trim(),
-      traineeName: h.traineeName.trim(), traineeEmp: h.traineeEmp.trim(),
-      evaluatorName: h.evaluatorName.trim(), evaluatorEmp: h.evaluatorEmp.trim(),
-      answers: answers, consent: "Y", overall: state.overall, comments: state.comments,
+      traineeName: h.traineeName.trim(),
+      evaluatorName: h.evaluatorName.trim(),
+      answers: answers, consent: state.consent, overall: state.overall, comments: state.comments,
     };
     state.submitting = true; render();
     function finalize(synced){
       payload.synced = synced;
       state.history = state.history.filter(x=>x.id!==payload.id); state.history.unshift(payload);
       pruneOldHistory(); sortHistory(); saveHistory();
+      state.histFilter = "";   // 제출 후에는 전체 내역 표시
       if(state.currentDraftId){
         state.drafts = state.drafts.filter(d=>d.id!==state.currentDraftId); saveDrafts();
       }
@@ -523,28 +558,17 @@
     }
     postPayload(payload).then(()=>finalize(true)).catch(()=>finalize(false));
   }
+  function joinNameEmp(n, e){ n = n||""; return e ? (n + " (" + e + ")") : n; }
   function loadFromHistory(id){
     const h = state.history.find(x=>x.id===id); if(!h) return;
     state.header = { ...BLANK_HEADER, date:h.date||todayStr(), flightNo:h.flightNo||"", sector:h.sector||"",
-      traineeName:h.traineeName||"", traineeEmp:h.traineeEmp||"", evaluatorName:h.evaluatorName||"", evaluatorEmp:h.evaluatorEmp||"" };
+      traineeName:joinNameEmp(h.traineeName,h.traineeEmp), evaluatorName:joinNameEmp(h.evaluatorName,h.evaluatorEmp) };
     state.answers = {};
     ITEMS.forEach(i=>{ const a = (h.answers||{})[i.code]; if(a) state.answers[i.key] = (a==="N/A" ? "NA" : a); });
-    state.overall = h.overall || ""; state.consent = true; state.comments = h.comments || "";
+    state.overall = h.overall || ""; state.consent = (h.consent === "Y" ? "Yes" : (h.consent || "")); state.comments = h.comments || "";
     state.currentDraftId = null; state.editingId = id;
     state.fieldErrors.clear(); state.itemErrors.clear(); state.lcError = false; state.consentError = false;
     state.tab = "form"; render();
-  }
-  function deleteSubmitted(id){
-    const h = state.history.find(x=>x.id===id); if(!h) return;
-    if(!confirm("이 제출 내역을 삭제할까요?\n구글 시트의 평가 기록도 함께 삭제돼요.")) return;
-    fetch(WEBHOOK_URL, { method:"POST", mode:"no-cors", headers:{"Content-Type":"text/plain;charset=utf-8"},
-      body: JSON.stringify({ action:"delete", id:id }) })
-      .then(()=>{
-        state.history = state.history.filter(x=>x.id!==id); saveHistory();
-        if(state.editingId === id) resetForm();
-        showToast("삭제 완료");
-      })
-      .catch(()=>showToast("오프라인 상태라 삭제할 수 없어요. 온라인에서 다시 시도해주세요"));
   }
   function retrySubmission(ts){
     const p = state.history.find(h=>h.ts===ts); if(!p) return;
@@ -610,8 +634,7 @@
     html += `<div class="section"><div class="card"><h2>평가 정보</h2>
       ${dateField()}
       <div class="field-grid">${prefixField("flightNo","FLT NO *","예: 201")}${headerField("sector","LEG *","예: ICN/KIX")}</div>
-      <div class="field-grid">${headerField("traineeName","피평가자 *","이름")}${headerField("traineeEmp","피평가자 사번 *","사번")}</div>
-      <div class="field-grid">${headerField("evaluatorName","평가자 *","이름")}${headerField("evaluatorEmp","평가자 사번 *","사번")}</div>
+      <div class="field-grid">${headerField("traineeName","피평가자 *","예: 김크루 (611111)")}${headerField("evaluatorName","평가자 *","예: 김파랑 (600000)")}</div>
       </div></div>`;
     SECTIONS.forEach(sec=>{
       html += `<div class="section" style="padding-top:0"><div class="group-title">${escapeHtml(sec.t)}</div>`;
@@ -627,18 +650,33 @@
       html += `</div>`;
     });
     html += `<div class="section"><div class="card"><h2>Overall Comment</h2>
-      <button type="button" id="consent-btn" class="consent-btn ${state.consent?'on':''} ${state.consentError?'consent-error':''}"><span class="box">${state.consent?"✓":""}</span>피평가자 구두 동의 완료</button>
+      <div class="consent-line ${state.consentError?'lc-error':''}" id="consent-row"><span class="consent-label">피평가자 동의 여부 *</span>
+        <span class="consent-btns">${["Yes","No"].map(v=>`<button type="button" class="cs-btn ${state.consent===v?'on':''}" data-cs="${v}">${v}</button>`).join("")}</span></div>
       <div class="lc-row ${state.lcError?'lc-error':''}" id="lc-card" style="margin-bottom:10px;">${["PASS","FAIL"].map(v=>`<button class="lc-btn ${state.overall===v?'on':''}" data-lc="${v}" data-v="${v}">${v}</button>`).join("")}</div>
       <textarea id="comments" rows="8" placeholder="종합 의견을 입력하세요">${escapeHtml(state.comments)}</textarea></div></div>`;
     return html;
   }
+  function syncBar(){
+    return `<div class="card" style="margin-bottom:10px;"><div class="field" style="margin-bottom:8px;"><label>피평가자 이름 검색 — 비워두고 검색하면 전체 내역이 보여요 (최근 한 달)</label>
+      <input id="my-eval" value="${escapeHtml(state.myEval||"")}" placeholder="예: 김크루A" /></div>
+      <button type="button" id="sync-btn" class="copy-row-btn" style="width:100%;">${state.syncing?"검색 중…":"검색"}</button></div>`;
+  }
   function renderHistory(){
-    if(!state.history.length) return `<div class="section"><div class="empty">아직 제출된 평가가 없어요.<br/>평가 탭에서 체크리스트를 작성해 제출해보세요.</div></div>`;
-    return `<div class="section">` + state.history.map(h=>`
-      <div class="history-item"><div class="row1"><span>${escapeHtml(h.traineeName||"피평가자 없음")} · ${escapeHtml(h.overall||"")}</span>
-      <span class="badge ${h.synced?'synced':'pending'}">${h.synced?'제출 완료':'전송 대기중'}</span></div>
-      <div class="row2">${escapeHtml(h.submittedAt||"")} · ${escapeHtml(h.evaluatorName||"평가자 미입력")} · ${escapeHtml(h.flightNo||"")} · ${escapeHtml(h.sector||"")}</div>
-      ${!h.synced?`<button class="retry-btn" data-ts="${h.ts}" style="margin-top:8px; width:100%;">↻ 다시 전송</button>`:""}${h.id?`<div style="display:flex; gap:6px; margin-top:8px;"><button class="copy-row-btn" data-edit="${h.id}">수정</button><button class="retry-btn" data-delhist="${h.id}" style="margin-top:0; color:var(--bad);">삭제</button></div>`:""}</div>`).join("") + `</div>`;
+    if(!state.history.length && !state.histFilter) return `<div class="section">${syncBar()}<div class="empty">아직 제출된 평가가 없어요.<br/>평가 탭에서 체크리스트를 작성해 제출해보세요.</div></div>`;
+    const list = state.histFilter ? state.history.filter(h=>normEval(h.traineeName)===normEval(state.histFilter)) : state.history;
+    if(!list.length) return `<div class="section">${syncBar()}<div class="empty">내역이 없습니다.</div></div>`;
+    return `<div class="section">` + syncBar() + list.map(h=>`
+      <div class="history-item" style="display:flex; gap:10px; align-items:stretch;">
+        <div style="flex:1; min-width:0;">
+          <div class="row1"><span>${escapeHtml(h.traineeName||"피평가자 없음")} · ${escapeHtml(h.overall||"")}</span>
+          <span class="badge ${h.synced?'synced':'pending'}">${h.synced?'제출 완료':'전송 대기중'}</span></div>
+          <div class="row2">${escapeHtml(h.submittedAt||"")} · ${escapeHtml(h.evaluatorName||"평가자 미입력")} · ${escapeHtml(h.flightNo||"")} · ${escapeHtml(h.sector||"")}</div>
+          ${!h.synced?`<button class="retry-btn" data-ts="${h.ts}" style="margin-top:8px; width:100%;">↻ 다시 전송</button>`:""}
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px; flex-shrink:0; justify-content:center;">
+          ${h.id?`<button class="copy-row-btn" data-edit="${h.id}" style="flex:none; padding:9px 16px;">수정</button>`:""}
+        </div>
+      </div>`).join("") + `</div>`;
   }
   function renderDrafts(){
     if(!state.drafts.length) return `<div class="section"><div class="empty">임시저장된 평가가 없어요.<br/>평가 작성 중 "임시저장" 버튼을 누르면 여기 쌓여요.<br/>(입력 중인 내용은 자동으로도 저장돼요)</div></div>`;
@@ -668,13 +706,17 @@
       ${state.toast ? `<div class="toast">${escapeHtml(state.toast)}</div>` : ``}`;
 
     root.querySelectorAll(".yn-btn").forEach(b=>b.addEventListener("click",()=>setAnswer(b.dataset.item,b.dataset.v)));
-    const cb = document.getElementById("consent-btn"); if(cb) cb.addEventListener("click", toggleConsent);
+    root.querySelectorAll(".cs-btn").forEach(b=>b.addEventListener("click",()=>setConsent(b.dataset.cs)));
     root.querySelectorAll(".lc-btn").forEach(b=>b.addEventListener("click",()=>setLineCheck(b.dataset.lc)));
     root.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>{
       state.tab = b.dataset.tab;
       if(state.tab==="history"){ pruneOldHistory(); sortHistory(); }
       render();
     }));
+    const me = document.getElementById("my-eval");
+    if(me){ me.addEventListener("input",()=>saveMyEval(me.value)); me.addEventListener("keydown",e=>{ if(e.key==="Enter"){ e.preventDefault(); syncFromSheet(true); } }); }
+    const syncBtn = document.getElementById("sync-btn");
+    if(syncBtn) syncBtn.addEventListener("click",()=>syncFromSheet(true));
     const dt = document.getElementById("date-toggle");
     if(dt) dt.addEventListener("click",()=>{
       state.datePickerOpen = !state.datePickerOpen;
@@ -712,13 +754,12 @@
     const ceb = document.getElementById("cancel-edit-btn");
     if(ceb) ceb.addEventListener("click",()=>{ resetForm(); state.tab = "history"; render(); });
     root.querySelectorAll("[data-edit]").forEach(b=>b.addEventListener("click",()=>loadFromHistory(b.dataset.edit)));
-    root.querySelectorAll("[data-delhist]").forEach(b=>b.addEventListener("click",()=>deleteSubmitted(b.dataset.delhist)));
     root.querySelectorAll("[data-load]").forEach(b=>b.addEventListener("click",()=>loadDraft(b.dataset.load)));
     root.querySelectorAll("[data-del]").forEach(b=>b.addEventListener("click",()=>deleteDraft(b.dataset.del)));
     root.querySelectorAll("[data-ts]").forEach(b=>b.addEventListener("click",()=>retrySubmission(parseFloat(b.dataset.ts))));
   }
 
-  loadLocal(); render();
+  loadLocal(); loadMyEval(); render();
   if('serviceWorker' in navigator){
     window.addEventListener('load', function(){ navigator.serviceWorker.register('sw.js').catch(function(){}); });
   }
