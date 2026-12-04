@@ -33,7 +33,7 @@ function safe(v) {
 }
 
 var RAW_FIXED = ["ID","제출시각","일자","FLT NO","LEG","평가자","평가자 사번","피평가자","피평가자 사번","피평가자 구두 동의","종합평가","Overall Comment"];
-var SUM_HEADERS = ["제출시각","FLT NO","LEG","평가자","평가자 사번","종합평가","Overall Comment","Fail 항목","피평가자","피평가자 사번","ID"];
+var SUM_HEADERS = ["제출시각","FLT NO","LEG","피평가자","피평가자 사번","종합평가","Overall Comment","Fail 항목","평가자","평가자 사번","ID"];
 
 function getOrCreateSheet(name) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -85,14 +85,14 @@ function saveSubmission(data) {
     sum.hideColumns(11);   // ID 열은 숨김 (삭제/수정용)
   }
   sum.appendRow([safe(data.submittedAt), safe(data.flightNo), safe(data.sector),
-                 safe(data.evaluatorName), safe(data.evaluatorEmp),
+                 safe(data.traineeName), safe(data.traineeEmp),
                  safe(data.overall), safe(data.comments), safe(fails.join('\n')),
-                 safe(data.traineeName), safe(data.traineeEmp), safe(data.id)]);
+                 safe(data.evaluatorName), safe(data.evaluatorEmp), safe(data.id)]);
   var last = sum.getLastRow();
   sum.getRange(2, 7, last - 1, 2).setWrap(true);
   sum.getRange(2, 1, last - 1, SUM_HEADERS.length).setVerticalAlignment("top");
   if (last > 2) {
-    sum.getRange(2, 1, last - 1, SUM_HEADERS.length).sort({ column: 9, ascending: true }); // 피평가자 이름순
+    sum.getRange(2, 1, last - 1, SUM_HEADERS.length).sort({ column: 4, ascending: true }); // 피평가자 이름순
   }
   applySummaryFormatting(sum);
 }
