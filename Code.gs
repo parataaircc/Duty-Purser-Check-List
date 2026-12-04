@@ -105,15 +105,23 @@ function saveSubmission(data) {
 function deleteSubmission(id) {
   if (!id) return;
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  removeRowById(ss.getSheetByName(RAW_SHEET), 1, id);
-  removeRowById(ss.getSheetByName(SUMMARY_SHEET), SUM_ID_COL, id);
+  removeRowById(ss.getSheetByName(RAW_SHEET), id);
+  removeRowById(ss.getSheetByName(SUMMARY_SHEET), id);
 }
 
-function removeRowById(sheet, col, id) {
+// 1행 제목에서 "ID" 열을 찾아서, 그 열 값이 같은 행을 모두 삭제 (열 위치가 달라도 동작)
+function removeRowById(sheet, id) {
   if (!sheet || sheet.getLastRow() < 2) return;
+  var header = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  var col = -1;
+  for (var c = 0; c < header.length; c++) {
+    if (String(header[c]).trim() === 'ID') { col = c + 1; break; }
+  }
+  if (col < 0) return;
+  var target = String(id).trim();
   var vals = sheet.getRange(2, col, sheet.getLastRow() - 1, 1).getValues();
   for (var i = vals.length - 1; i >= 0; i--) {
-    if (String(vals[i][0]) === String(id)) sheet.deleteRow(i + 2);
+    if (String(vals[i][0]).trim() === target) sheet.deleteRow(i + 2);
   }
 }
 
