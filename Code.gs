@@ -1,6 +1,6 @@
 // ===== 시트 이름 =====
-var SUMMARY_SHEET = 'CC 취합';   // 취합본 (엑셀로 볼 화면)
-var RAW_SHEET = 'CC 원본';           // 전체 원본 (일자, 모든 항목 답변 포함)
+var SUMMARY_SHEET = 'DP 취합';   // 취합본 (엑셀로 볼 화면)
+var RAW_SHEET = 'DP 원본';           // 전체 원본 (일자, 모든 항목 답변 포함)
 
 function doGet(e) {
   return ContentService.createTextOutput("OK - OJT 저장 스크립트 정상 작동중").setMimeType(ContentService.MimeType.TEXT);
