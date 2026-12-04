@@ -33,7 +33,8 @@ function safe(v) {
 }
 
 var RAW_FIXED = ["ID","제출시각","일자","FLT NO","LEG","평가자","평가자 사번","피평가자","피평가자 사번","피평가자 구두 동의","종합평가","Overall Comment"];
-var SUM_HEADERS = ["제출시각","FLT NO","LEG","피평가자","피평가자 사번","종합평가","Overall Comment","Fail 항목","평가자","평가자 사번","ID"];
+var SUM_HEADERS = ["제출일자","FLT NO","LEG","피평가자(사번)","종합평가","Overall Comment","Fail 항목","피평가자 동의","평가자(사번)","ID"];
+var SUM_ID_COL = 10;
 
 function getOrCreateSheet(name) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -69,6 +70,7 @@ function saveSubmission(data) {
                 safe(data.consent), safe(data.overall), safe(data.comments)];
   meta.forEach(function (m) { rawRow.push(answers[m.code] || ""); });
   raw.appendRow(rawRow);
+  raw.hideColumns(1);   // ID 열 숨김 (삭제/수정용)
   applyRawFormatting(raw, meta.length);
 
   // ---- 취합 시트 ----
@@ -78,18 +80,21 @@ function saveSubmission(data) {
     sr.setNumberFormat("@");
     sr.setValues([SUM_HEADERS]);
     sr.setFontWeight("bold");
-    sum.getRange(1, 11, sum.getMaxRows(), 1).setNumberFormat("@");
+    sum.getRange(1, SUM_ID_COL, sum.getMaxRows(), 1).setNumberFormat("@");
     sum.setFrozenRows(1);
-    sum.setColumnWidth(7, 300);
-    sum.setColumnWidth(8, 360);
-    sum.hideColumns(11);   // ID 열은 숨김 (삭제/수정용)
+    sum.setColumnWidth(4, 130);
+    sum.setColumnWidth(6, 300);
+    sum.setColumnWidth(7, 360);
   }
-  sum.appendRow([safe(data.submittedAt), safe(data.flightNo), safe(data.sector),
-                 safe(data.traineeName), safe(data.traineeEmp),
+  sum.hideColumns(SUM_ID_COL);   // ID 열 숨김 (삭제/수정용)
+  var subDate = String(data.submittedAt || '').split(' ')[0] + (/수정/.test(String(data.submittedAt || '')) ? ' (수정)' : '');
+  sum.appendRow([safe(subDate), safe(data.flightNo), safe(data.sector),
+                 safe(data.traineeName + '(' + data.traineeEmp + ')'),
                  safe(data.overall), safe(data.comments), safe(fails.join('\n')),
-                 safe(data.evaluatorName), safe(data.evaluatorEmp), safe(data.id)]);
+                 safe(data.consent === 'Y' ? '동의' : ''),
+                 safe(data.evaluatorName + '(' + data.evaluatorEmp + ')'), safe(data.id)]);
   var last = sum.getLastRow();
-  sum.getRange(2, 7, last - 1, 2).setWrap(true);
+  sum.getRange(2, 6, last - 1, 2).setWrap(true);
   sum.getRange(2, 1, last - 1, SUM_HEADERS.length).setVerticalAlignment("top");
   if (last > 2) {
     sum.getRange(2, 1, last - 1, SUM_HEADERS.length).sort({ column: 4, ascending: true }); // 피평가자 이름순
@@ -101,7 +106,7 @@ function deleteSubmission(id) {
   if (!id) return;
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   removeRowById(ss.getSheetByName(RAW_SHEET), 1, id);
-  removeRowById(ss.getSheetByName(SUMMARY_SHEET), 11, id);
+  removeRowById(ss.getSheetByName(SUMMARY_SHEET), SUM_ID_COL, id);
 }
 
 function removeRowById(sheet, col, id) {
@@ -115,12 +120,12 @@ function removeRowById(sheet, col, id) {
 // 취합: 종합평가 PASS=초록 / FAIL=빨강, Fail 항목 칸은 빨간 글씨
 function applySummaryFormatting(sheet) {
   var maxRows = sheet.getMaxRows() - 1;
-  var overall = sheet.getRange(2, 6, maxRows, 1);
-  var failCol = sheet.getRange(2, 8, maxRows, 1);
+  var overall = sheet.getRange(2, 5, maxRows, 1);
+  var failCol = sheet.getRange(2, 7, maxRows, 1);
   var rules = [
     SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo("FAIL").setFontColor("#C0392B").setBold(true).setRanges([overall]).build(),
     SpreadsheetApp.newConditionalFormatRule().whenTextEqualTo("PASS").setFontColor("#1E8E3E").setBold(true).setRanges([overall]).build(),
-    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=LEN($H2)>0').setFontColor("#C0392B").setRanges([failCol]).build()
+    SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied('=LEN($G2)>0').setFontColor("#C0392B").setRanges([failCol]).build()
   ];
   sheet.setConditionalFormatRules(rules);
 }
