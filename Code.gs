@@ -1,6 +1,6 @@
 // ===== 시트 이름 =====
-var SUMMARY_SHEET = 'DP 취합';   // 취합본 (엑셀로 볼 화면)
-var RAW_SHEET = 'DP 원본';           // 전체 원본 (일자, 모든 항목 답변 포함)
+var SUMMARY_SHEET = 'CC 취합';   // 취합본 (엑셀로 볼 화면)
+var RAW_SHEET = 'CC 원본';           // 전체 원본 (일자, 모든 항목 답변 포함)
 
 function doGet(e) {
   return ContentService.createTextOutput("OK - OJT 저장 스크립트 정상 작동중").setMimeType(ContentService.MimeType.TEXT);
@@ -41,6 +41,7 @@ function getOrCreateSheet(name) {
   return ss.getSheetByName(name) || ss.insertSheet(name);
 }
 
+// ---------- 저장 ----------
 function saveSubmission(data) {
   var meta = data.itemMeta || [];
   var answers = data.answers || {};
@@ -74,6 +75,12 @@ function saveSubmission(data) {
   applyRawFormatting(raw, meta.length);
 
   // ---- 취합 시트 ----
+  var sum = ensureSummarySheet();
+  sum.appendRow(makeSummaryRow(data, fails));
+  finishSummary(sum);
+}
+
+function ensureSummarySheet() {
   var sum = getOrCreateSheet(SUMMARY_SHEET);
   if (sum.getLastRow() === 0) {
     var sr = sum.getRange(1, 1, 1, SUM_HEADERS.length);
@@ -87,13 +94,22 @@ function saveSubmission(data) {
     sum.setColumnWidth(7, 360);
   }
   sum.hideColumns(SUM_ID_COL);   // ID 열 숨김 (삭제/수정용)
-  var subDate = String(data.submittedAt || '').split(' ')[0] + (/수정/.test(String(data.submittedAt || '')) ? ' (수정)' : '');
-  sum.appendRow([safe(subDate), safe(data.flightNo), safe(data.sector),
-                 safe(data.traineeName + '(' + data.traineeEmp + ')'),
-                 safe(data.overall), safe(data.comments), safe(fails.join('\n')),
-                 safe(data.consent === 'Y' ? '동의' : ''),
-                 safe(data.evaluatorName + '(' + data.evaluatorEmp + ')'), safe(data.id)]);
+  return sum;
+}
+
+function makeSummaryRow(d, fails) {
+  var sub = String(d.submittedAt || '');
+  var subDate = sub.split(' ')[0] + (/수정/.test(sub) ? ' (수정)' : '');
+  return [safe(subDate), safe(d.flightNo), safe(d.sector),
+          safe(d.traineeName + '(' + d.traineeEmp + ')'),
+          safe(d.overall), safe(d.comments), safe(fails.join('\n')),
+          safe(d.consent === 'Y' ? '동의' : ''),
+          safe(d.evaluatorName + '(' + d.evaluatorEmp + ')'), safe(d.id)];
+}
+
+function finishSummary(sum) {
   var last = sum.getLastRow();
+  if (last < 2) return;
   sum.getRange(2, 6, last - 1, 2).setWrap(true);
   sum.getRange(2, 1, last - 1, SUM_HEADERS.length).setVerticalAlignment("top");
   if (last > 2) {
@@ -102,6 +118,7 @@ function saveSubmission(data) {
   applySummaryFormatting(sum);
 }
 
+// ---------- 삭제 ----------
 function deleteSubmission(id) {
   if (!id) return;
   var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -125,6 +142,40 @@ function removeRowById(sheet, id) {
   }
 }
 
+// ---------- 취합 탭 복구 ----------
+// 취합 탭이 원본과 어긋났을 때: Apps Script에서 이 함수를 선택해 한 번 실행하면
+// 원본 탭 내용으로 취합 탭을 처음부터 다시 만듭니다. (원본 탭은 그대로)
+function rebuildSummary() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var raw = ss.getSheetByName(RAW_SHEET);
+  if (!raw || raw.getLastRow() < 2) return;
+  var old = ss.getSheetByName(SUMMARY_SHEET);
+  if (old) ss.deleteSheet(old);
+
+  var width = raw.getLastColumn();
+  var header = raw.getRange(1, 1, 1, width).getValues()[0];
+  var notes = raw.getRange(1, 1, 1, width).getNotes()[0];
+  var rows = raw.getRange(2, 1, raw.getLastRow() - 1, width).getValues();
+
+  var sum = ensureSummarySheet();
+  var out = rows.map(function (r) {
+    var fails = [];
+    for (var c = RAW_FIXED.length; c < width; c++) {
+      if (r[c] === 'N' || r[c] === 'FAIL') fails.push(header[c] + ' ' + notes[c] + ' (' + r[c] + ')');
+    }
+    return makeSummaryRow({
+      id: r[0], submittedAt: r[1], flightNo: r[3], sector: r[4],
+      evaluatorName: r[5], evaluatorEmp: r[6], traineeName: r[7], traineeEmp: r[8],
+      consent: r[9], overall: r[10], comments: r[11]
+    }, fails);
+  });
+  var range = sum.getRange(2, 1, out.length, SUM_HEADERS.length);
+  range.setNumberFormat("@");
+  range.setValues(out);
+  finishSummary(sum);
+}
+
+// ---------- 서식 ----------
 // 취합: 종합평가 PASS=초록 / FAIL=빨강, Fail 항목 칸은 빨간 글씨
 function applySummaryFormatting(sheet) {
   var maxRows = sheet.getMaxRows() - 1;
